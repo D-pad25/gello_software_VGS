@@ -64,12 +64,13 @@ class RobotEnv:
             obs: observation from the environment.
         """
         observations = {}
-        for name, camera in self._camera_dict.items():
-            image, depth = camera.read()
-            observations[f"{name}_rgb"] = image
-            observations[f"{name}_depth"] = depth
-
+        # for name, camera in self._camera_dict.items():
+        #     image, depth = camera.read()
+        #     observations[f"{name}_rgb"] = image
+        #     observations[f"{name}_depth"] = depth
+        # breakpoint()
         robot_obs = self._robot.get_observations()
+        
         assert "joint_positions" in robot_obs
         assert "joint_velocities" in robot_obs
         assert "ee_pos_quat" in robot_obs
@@ -77,6 +78,9 @@ class RobotEnv:
         observations["joint_velocities"] = robot_obs["joint_velocities"]
         observations["ee_pos_quat"] = robot_obs["ee_pos_quat"]
         observations["gripper_position"] = robot_obs["gripper_position"]
+        observations["tactile_data"] = robot_obs["tactile_data"]
+        observations["tactile_positions"] = robot_obs["tactile_positions"]
+        observations["target_position"]  = robot_obs["target_position"]        
         return observations
 
 

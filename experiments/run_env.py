@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
+from collections import deque
 
 import numpy as np
 import tyro
@@ -11,9 +12,40 @@ import tyro
 from gello.agents.agent import BimanualAgent, DummyAgent
 from gello.agents.gello_agent import GelloAgent
 from gello.data_utils.format_obs import save_frame
-from gello.env import RobotEnv
 from gello.robots.robot import PrintRobot
 from gello.zmq_core.robot_node import ZMQClientRobot
+from gello.zmq_core.camera_node import ZMQClientCamera
+
+# Custom Imports
+import rospy
+from std_msgs.msg import Float32
+from experiments import launch_camera_ROS_client
+from gello.data_utils.format_obs_queue import AsyncSaver
+from gello.robots.xarm_robot import Rate
+
+
+
+
+from spatialmath import SE3
+from roboticstoolbox import DHRobot, RevoluteDH, Robot
+import roboticstoolbox as rtb
+
+def define_xarm6():
+    xarm = rtb.DHRobot([
+            rtb.RevoluteDH(a=0.0, alpha=-np.pi/2, d=.267, offset=0),           # Joint 1
+            rtb.RevoluteDH(a=.28948, alpha=0, d=0, offset=-1.384),          # Joint 2
+            rtb.RevoluteDH(a=.0775, alpha=-np.pi/2, d=0, offset= 1.38491),    # Joint 3
+            rtb.RevoluteDH(a=0.0, alpha=np.pi/2, d=.3425, offset=0),          # Joint 4
+            rtb.RevoluteDH(a=.0760, alpha=-np.pi/2, d=0, offset=0),            # Joint 5
+            rtb.RevoluteDH(a=0.0, alpha=0, d=.097, offset=0),                # Joint 6
+        ], name='xArm')
+    return xarm
+
+def compute_forward_kinematics(robot: DHRobot, q: np.ndarray) -> SE3:
+    q = np.asarray(q).flatten()
+    T = robot.fkine(q)  # returns SE3
+    return T.t
+
 
 
 def print_color(*args, color=None, attrs=(), **kwargs):
@@ -26,36 +58,74 @@ def print_color(*args, color=None, attrs=(), **kwargs):
 
 @dataclass
 class Args:
-    agent: str = "none"
+    agent: str = "gello"
+    label: str = None 
     robot_port: int = 6001
-    wrist_camera_port: int = 5000
-    base_camera_port: int = 5001
+    wrist_camera_port: int = 4000
+    base_camera_port: int = 4001
     hostname: str = "127.0.0.1"
+    # hostname: str = "192.168.1.194"
     robot_type: str = None  # only needed for quest agent or spacemouse agent
     hz: int = 100
     start_joints: Optional[Tuple[float, ...]] = None
 
-    gello_port: Optional[str] = None
-    mock: bool = False
+    gello_port: Optional[str] = "/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FT9HDFUF-if00-port0"
+    mock: bool = False      
+    mock_camera: bool = False
+    prune: bool = False
+    ros: bool = False
     use_save_interface: bool = False
     data_dir: str = "~/bc_data"
+    # data_dir: str = "/media/acrv/DanielsSSD/Sem2/Round_2"
+    data_dir: str = "~/gello_nidhi/"
+
+    # data_dir = str("/media/acrv/TSB USB DRV/my_dataset")
     bimanual: bool = False
     verbose: bool = False
 
 
 def main(args):
+    robot_dh = define_xarm6()
     if args.mock:
         robot_client = PrintRobot(8, dont_print=True)
         camera_clients = {}
+    elif args.ros:
+        # New ROS option
+        if not rospy.get_node_uri():
+            rospy.init_node('camera_client_launcher', anonymous=True)
+
+        camera_clients = {
+            # "wrist": launch_camera_ROS_client.ROSClientCamera(
+            #     rgb_topic="/wrist_camera/color/image_raw",
+            #     depth_topic="/wrist_camera/aligned_depth_to_color/image_raw"
+            # ),
+            # # "base": launch_camera_ROS_client.ROSClientCamera(
+            # #     rgb_topic="/base_camera/color/image_raw",
+            # #     depth_topic="/base_camera/aligned_depth_to_color/image_raw"
+            # # ),
+            # "base": ZMQClientCamera(port=args.wrist_camera_port, host=args.hostname),
+        }
+        robot_client = ZMQClientRobot(port=args.robot_port, host=args.hostname)
+    elif args.mock_camera:
+        camera_clients = {}
+        robot_client = ZMQClientRobot(port=args.robot_port, host=args.hostname)
     else:
         camera_clients = {
             # you can optionally add camera nodes here for imitation learning purposes
-            # "wrist": ZMQClientCamera(port=args.wrist_camera_port, host=args.hostname),
+            "wrist": ZMQClientCamera(port=args.wrist_camera_port, host=args.hostname),
             # "base": ZMQClientCamera(port=args.base_camera_port, host=args.hostname),
         }
         robot_client = ZMQClientRobot(port=args.robot_port, host=args.hostname)
-    env = RobotEnv(robot_client, control_rate_hz=args.hz, camera_dict=camera_clients)
-
+    if args.prune:
+        from gello.prune_env import RobotEnv
+        env = RobotEnv(robot_client, control_rate_hz=args.hz, camera_dict=camera_clients)
+    else:
+        from gello.env import RobotEnv
+        env = RobotEnv(robot_client, control_rate_hz=args.hz, camera_dict=camera_clients)
+    # Subscribe to the topic published by the Teensy
+    # if not rospy.get_node_uri():
+    #     rospy.init_node('gripper_pose_listener', anonymous=True)
+    # rospy.Subscriber('/gripper_position', Float32, gripper_pose_callback)
     if args.bimanual:
         if args.agent == "gello":
             # dynamixel control box port map (to distinguish left and right gello)
@@ -117,11 +187,12 @@ def main(args):
                     )
             if args.start_joints is None:
                 reset_joints = np.deg2rad(
-                    [0, -90, 90, -90, -90, 0, 0]
+                    [-180, 0, -45, 0, 45, 90]
                 )  # Change this to your own reset joints
             else:
                 reset_joints = args.start_joints
             agent = GelloAgent(port=gello_port, start_joints=args.start_joints)
+            print("AGENT ---> ATTEMPTING TO OBTAIN JOINT POSITIONS")
             curr_joints = env.get_obs()["joint_positions"]
             if reset_joints.shape == curr_joints.shape:
                 max_delta = (np.abs(curr_joints - reset_joints)).max()
@@ -146,15 +217,20 @@ def main(args):
             raise ValueError("Invalid agent name")
 
     # going to start position
+     
     print("Going to start position")
     start_pos = agent.act(env.get_obs())
     obs = env.get_obs()
     joints = obs["joint_positions"]
 
+    print(f'start_pos = {start_pos}')
+    print(f'joints = {joints}')
     abs_deltas = np.abs(start_pos - joints)
     id_max_joint_delta = np.argmax(abs_deltas)
 
     max_joint_delta = 0.8
+    ######################################################################
+    '''
     if abs_deltas[id_max_joint_delta] > max_joint_delta:
         id_mask = abs_deltas > max_joint_delta
         print()
@@ -169,7 +245,31 @@ def main(args):
                 f"joint[{i}]: \t delta: {delta:4.3f} , leader: \t{joint:4.3f} , follower: \t{current_j:4.3f}"
             )
         return
+    '''
+    ######################################################################
+    # If pruning mode, exclude the last joint from the delta check
+    if args.prune:
+        check_range = slice(0, -1)  # all except the last element
+    else:
+        check_range = slice(None)   # all elements
 
+    # Apply the threshold check only on the relevant joints
+    abs_deltas_check = abs_deltas[check_range]
+    if np.any(abs_deltas_check > max_joint_delta):
+        id_mask = abs_deltas > max_joint_delta
+
+        print()
+        ids = np.arange(len(id_mask))[id_mask]
+        for i, delta, joint, current_j in zip(
+            ids,
+            abs_deltas[id_mask],
+            start_pos[id_mask],
+            joints[id_mask],
+        ):
+            print(
+                f"joint[{i}]: \t delta: {delta:4.3f} , leader: \t{joint:4.3f} , follower: \t{current_j:4.3f}"
+            )
+        return
     print(f"Start pos: {len(start_pos)}", f"Joints: {len(joints)}")
     assert len(start_pos) == len(
         joints
@@ -209,38 +309,81 @@ def main(args):
 
     save_path = None
     start_time = time.time()
-    while True:
-        num = time.time() - start_time
-        message = f"\rTime passed: {round(num, 2)}          "
-        print_color(
-            message,
-            color="white",
-            attrs=("bold",),
-            end="",
-            flush=True,
-        )
-        action = agent.act(obs)
-        dt = datetime.datetime.now()
-        if args.use_save_interface:
-            state = kb_interface.update()
-            if state == "start":
-                dt_time = datetime.datetime.now()
-                save_path = (
-                    Path(args.data_dir).expanduser()
-                    / args.agent
-                    / dt_time.strftime("%m%d_%H%M%S")
-                )
-                save_path.mkdir(parents=True, exist_ok=True)
-                print(f"Saving to {save_path}")
-            elif state == "save":
-                assert save_path is not None, "something went wrong"
-                save_frame(save_path, dt, obs, action)
-            elif state == "normal":
-                save_path = None
-            else:
-                raise ValueError(f"Invalid state {state}")
-        obs = env.step(action)
 
+    # Try a Queue
+    saver = AsyncSaver(windows_format=True)
+    rate = Rate(duration=1/100)  # Targeting 30Hz
+
+    # put above the loop
+    test_fps = True
+    if test_fps:
+        period = 1/100
+        t_prev = time.perf_counter()
+        ticks = deque(maxlen=120)
+        overruns = 0
+    try: 
+        while True:
+            if test_fps: t_loop_start = time.perf_counter()
+            num = time.time() - start_time
+            # message = f"\rTime passed: {round(num, 2)}          "
+            # print_color(
+            #     message,
+            #     color="white",
+            #     attrs=("bold",),
+            #     end="",
+            #     flush=True,
+            # )
+            action = agent.act(obs)
+            dt = datetime.datetime.now()
+            if args.use_save_interface:
+                state = kb_interface.update()
+                if state == "start":
+                    dt_time = datetime.datetime.now()
+                    save_path = (
+                        Path(args.data_dir).expanduser()
+                        / args.agent
+                        / dt_time.strftime("%m%d_%H%M%S")
+                    )
+                    # save_path.mkdir(parents=True, exist_ok=True)
+                    print(f"Saving to {save_path}")
+                elif state == "save":
+                    assert save_path is not None, "something went wrong"
+                    # save_frame(save_path, dt, obs, action)
+                    # print(f'label = {args.label}')
+                    action_joint = action[0:6]
+                    action_ee = compute_forward_kinematics(robot_dh,action_joint)
+                    delta_action_ee = action_ee- obs["gripper_position"]
+
+                    saver.save(save_path, dt, obs, action_joint,action_ee,delta_action_ee, args.label)
+                elif state == "normal":
+                    save_path = None
+                else:
+                    raise ValueError(f"Invalid state {state}")
+            obs = env.step(action)
+            
+            if test_fps:
+                t_before_sleep = time.perf_counter()
+                elapsed = t_before_sleep - t_prev
+                sleep_needed = period - elapsed
+                if sleep_needed > 0:
+                    time.sleep(sleep_needed)
+                else:
+                    overruns += 1  # loop body exceeded 33.3 ms
+                t_prev = time.perf_counter()
+                ticks.append(t_prev)
+
+                # print once a second
+                # if len(ticks) >= 30 and int(t_prev) != int(ticks[-2]):
+                #     eff_fps = (len(ticks)-1) / (ticks[-1] - ticks[0])
+                #     # print(f"\nEffective FPS: {eff_fps:.2f} | overruns in last {len(ticks)} frames: {overruns}")
+                #     overruns = 0
+
+            rate.sleep()
+    except KeyboardInterrupt:
+        print("Interrupted by user.")
+    finally:
+        print("Stopping async saver...")
+        saver.stop()
 
 if __name__ == "__main__":
     main(tyro.cli(Args))
