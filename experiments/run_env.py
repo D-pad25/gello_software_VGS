@@ -238,7 +238,7 @@ def main(args):
         for i, delta, joint, current_j in zip(
             ids,
             abs_deltas[id_mask],
-            start_pos[id_mask],
+            start_pos[id_mask],camera_clients
             joints[id_mask],
         ):
             print(
@@ -288,7 +288,7 @@ def main(args):
 
     obs = env.get_obs()
     joints = obs["joint_positions"]
-    action = agent.act(obs)
+    action = agent.act(obs)camera_clients
     if (action - joints > 0.5).any():
         print("Action is too big")
 

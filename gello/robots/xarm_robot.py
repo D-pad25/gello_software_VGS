@@ -47,7 +47,7 @@ def _quat_from_aa(aa: np.ndarray) -> np.ndarray:
         aa (np.ndarray): The axis-angle representation to convert.
 
     Returns:
-        np.ndarray: The quaternion representation of the axis-angle.
+        np.ndarray: The qumax_joint_deltaaternion representation of the axis-angle.
     """
     assert aa.shape == (3,), "Input axis-angle must be a 3D vector."
     norm = np.linalg.norm(aa)
